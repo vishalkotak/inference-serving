@@ -1,5 +1,7 @@
 # inference-serving
 
+[![ci](https://github.com/vishalkotak/inference-serving/actions/workflows/ci.yml/badge.svg)](https://github.com/vishalkotak/inference-serving/actions/workflows/ci.yml)
+
 How LLM inference runs on GPUs and how serving engines make it fast, rebuilt and measured.
 
 | Path | |
