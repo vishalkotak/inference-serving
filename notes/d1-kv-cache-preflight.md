@@ -1,7 +1,7 @@
-# Day 01 — Why `vllm serve` failed before serving anything (KV-cache preflight)
+# Day 01: Why `vllm serve` failed before serving anything (KV-cache preflight)
 
 When I tried to serve `mlx-community/Meta-Llama-3.1-8B-Instruct-4bit` with no flags, vLLM
-**failed a preflight feasibility check at startup — not a runtime allocation.** The model loaded
+**failed a preflight feasibility check at startup, not a runtime allocation.** The model loaded
 fine; the engine then refused to start because the KV-cache pool couldn't guarantee even one
 full-length request.
 
@@ -51,9 +51,9 @@ KV cache: 9657.4 MB (32 layers, 4605 blocks, 16 tokens/block)
 
 | Factor      | Value | Why it's there                                                                                            |
 | ----------- | ----- | --------------------------------------------------------------------------------------------------------- |
-| K and V     | 2     | You cache two vectors per token — one Key, one Value                                                       |
+| K and V     | 2     | You cache two vectors per token: one Key, one Value                                                       |
 | layers      | 32    | Each of Llama-8B's 32 transformer layers has its own independent attention, so its own K/V                |
-| kv_heads    | 8     | Attention is split into heads. Llama-3.1 uses GQA, which keeps only 8 KV heads (not 32) — memory saving    |
+| kv_heads    | 8     | Attention is split into heads. Llama-3.1 uses GQA, which keeps only 8 KV heads (not 32), a memory saving    |
 | head_dim    | 128   | Each head's vector is 128 numbers long                                                                     |
 | dtype_bytes | 2     | Each number is stored in fp16 = 2 bytes                                                                    |
 
@@ -61,7 +61,7 @@ KV cache: 9657.4 MB (32 layers, 4605 blocks, 16 tokens/block)
 - Full context = **131072 tokens** (the 128K window)
 - Total needed = 131072 tokens × 128 KiB = **16 GiB**  ← matches the error exactly
 
-> Note: the "131072 bytes/token" and "131072 tokens" being equal is a coincidence — one is
+> Note: the "131072 bytes/token" and "131072 tokens" being equal is a coincidence. One is
 > `2×32×8×128×2`, the other is the 128K window. Don't read meaning into the match.
 
 ## But we're using 4-bit quantization?
@@ -82,7 +82,7 @@ metal_limit 17.18GB × fraction 0.9 = usable_metal 15.46GB
 4605 blocks × 16 tokens/block = 73,680 tokens cacheable
 ```
 
-- `kv_budget = 9.66 GB` (decimal) = **8.99 GiB** (binary) — same number, just GB vs GiB. That's the
+- `kv_budget = 9.66 GB` (decimal) = **8.99 GiB** (binary). Same number, just GB vs GiB. That's the
   "available" figure in the error.
 - `max_tokens_cached = 73680` is the *total* token budget across all sequences, and exactly the
   "estimated maximum model length" the error suggests.
@@ -97,7 +97,7 @@ vllm serve mlx-community/Meta-Llama-3.1-8B-Instruct-4bit \
 ```
 
 - `--max-model-len` lowers the promise (one 8K sequence needs ~1 GiB, not 16).
-- `--gpu-memory-utilization` controls how much of unified memory the pool may claim — kept low on a
+- `--gpu-memory-utilization` controls how much of unified memory the pool may claim, kept low on a
   shared 24 GB Mac so the OS isn't starved into swap (see the lag incident in the Day 1 work).
 
 See also: [`../bench/d1_loadtest.py`](../bench/d1_loadtest.py),

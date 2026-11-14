@@ -1,7 +1,7 @@
-# Day 01 — Concurrency load test: throughput vs. latency
+# Day 01: Concurrency load test: throughput vs. latency
 
 **Goal:** serve Llama-3.1-8B-Instruct and prove the throughput/latency tradeoff under
-concurrency — the baseline for the continuous-batching work later in the sprint.
+concurrency. This is the baseline for the continuous-batching work later in the sprint.
 
 ## Setup
 
@@ -11,7 +11,7 @@ concurrency — the baseline for the continuous-batching work later in the sprin
 | Engine | `vllm-metal` (vLLM + MLX/Metal backend) |
 | Model | `mlx-community/Meta-Llama-3.1-8B-Instruct-4bit` (4-bit) |
 | Server flags | `--max-model-len 8192 --gpu-memory-utilization 0.45` |
-| Harness | [`bench/d1_loadtest.py`](../bench/d1_loadtest.py) — stdlib threads, non-streaming, `max_tokens=128` |
+| Harness | [`bench/d1_loadtest.py`](../bench/d1_loadtest.py) with stdlib threads, non-streaming, `max_tokens=128` |
 
 ```bash
 python3 bench/d1_loadtest.py --n 20 --concurrency 1
@@ -47,15 +47,15 @@ System throughput:   74.6 tok/s | Per-request:    10.7 tok/s | Mean latency:  8.
 
 - **System throughput roughly doubled from concurrency 1 → 4** (33.6 → 69.0 tok/s). The GPU
   advances multiple sequences per decode step, so total tokens/sec rises even though no single
-  request gets faster — continuous batching in action.
+  request gets faster. That is continuous batching in action.
 - **Per-request throughput collapsed** (33.6 → 17.5 → 10.7 tok/s). One sequence can't decode any
   faster, and now it shares the GPU and waits its turn in each batched step.
 - **Saturation knee is between 4 and 8.** From 4 → 8, system throughput barely moved (+8%,
   69.0 → 74.6) while mean latency nearly doubled (4.56 → 8.08s) and P99 went 6.2 → 11.6s. Past the
-  knee, extra concurrency buys almost no throughput and just adds queueing delay — i.e. this is
+  knee, extra concurrency buys almost no throughput and just adds queueing delay, so this is
   roughly where a production max-concurrency limit should sit.
 - **Sanity check:** per-request × concurrency ≈ system throughput. At c=4: 17.5 × 4 = 70 ≈ 69 ✓.
-  At c=8: 10.7 × 8 = 85.6 vs. 74.6 measured — the gap is because with only 20 requests the run
+  At c=8: 10.7 × 8 = 85.6 vs. 74.6 measured. The gap is because with only 20 requests the run
   can't keep all 8 slots full through the tail, so *effective* concurrency was below 8.
 
 ## Caveats / next
