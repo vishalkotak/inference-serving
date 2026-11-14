@@ -4,7 +4,7 @@ How LLM inference runs on GPUs and how serving engines make it fast, rebuilt and
 
 | Path | |
 |---|---|
-| [inference-comparison](inference-comparison/) | vLLM's paged KV cache and prefix cache from scratch, tested against a dense reference. |
+| [inference-comparison](inference-comparison/) | vLLM's paged KV cache, prefix cache and PagedAttention from scratch. Logits match a dense reference. |
 | [bench](bench/) | Concurrency load tester. |
 | [disagg-prefill-decode](disagg-prefill-decode/) | vLLM + LMCache prefill/decode split across two GPUs. |
 | [gpu-execution](gpu-execution/) | CUDA execution model, streams and overlap, measured on remote NVIDIA GPUs. |

@@ -15,13 +15,13 @@ grammar-constrained sampling.
 | `shared/regex_fsm.py`: regex to DFA over the byte alphabet | done |
 | `vllm_replica/c1_paged_kv_cache.py`: block pool, block tables, refcounted free | done |
 | `vllm_replica/c2_prefix_cache.py`: exact-prefix block reuse | done |
-| PagedAttention backend: run TinyLLM on `PagedKVCache`, check it matches `DenseBackend` | next |
+| `vllm_replica/c3_paged_attention.py`: TinyLLM on `PagedKVCache`, logits match `DenseBackend` | done |
 | SGLang replica: RadixAttention | todo |
 | Structured decoding: drive `RegexFSM` from the sampler | todo |
 
-`PagedKVCache` stores and returns KV correctly, but nothing runs a forward pass through
-it yet. That is the next step, and it is what makes the `DenseBackend` comparison mean
-anything.
+Parity tests run TinyLLM on both backends and compare logits every step: three
+sequences decoding with interleaved blocks, a prefix-cache hit that skips prefill,
+and block reuse after free. An off-by-one slot or a dropped key fails them.
 
 ## Notes
 
