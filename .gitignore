@@ -8,11 +8,10 @@
 venv/
 __pycache__/
 *.py[cod]
-.ipynb_checkpoints/
 .pytest_cache/
 *.egg-info/
 
-# --- model weights / datasets (never commit — gigabytes) ---
+# --- model weights and datasets ---
 models/
 checkpoints/
 *.safetensors
@@ -26,7 +25,7 @@ datasets/
 .cache/
 huggingface/
 
-# --- profiler traces / large run artifacts (commit the writeup + a screenshot instead) ---
+# --- profiler traces ---
 *.qdrep
 *.nsys-rep
 *.ncu-rep
@@ -35,9 +34,7 @@ traces/
 *.trace.json
 profiles/
 
-# Keep result writeups and chart PNGs (portfolio). Ignore bulky raw logs only.
-results/**/*.log
-results/**/raw/
+*.log
 
 # --- os / editor ---
 .DS_Store

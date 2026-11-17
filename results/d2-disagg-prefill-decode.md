@@ -1,93 +1,54 @@
-# Day 02: Disaggregated prefill/decode on 2× T4, partial result
+# Disaggregated prefill/decode on 2× T4: a negative result
 
-**Goal:** reproduce the llm-d disaggregated architecture's core mechanism (prefill builds the KV
-cache on one GPU, decode consumes it on another) on free hardware, without Kubernetes.
+The goal was llm-d's core mechanism without Kubernetes: prefill builds the KV cache on one GPU, and decode reads it on another.
 
-**Outcome: the pipeline stands up end to end, but the KV handoff does not complete.** The final run
-returns HTTP 200 with a coherent completion while both engines log `LMCache hit tokens: 0`. That is
-the decoder recomputing the prompt locally, not a transfer. Recording it as a negative result
-because the failure mode is the interesting part: **every wrong configuration on this path returns
-a correct-looking answer.**
+The pipeline runs end to end and returns HTTP 200 with a coherent answer. The KV handoff never happens. Both engines log `LMCache hit tokens: 0`, so the decoder recomputed the prompt itself.
 
-## Setup
+Every misconfiguration on this path returned a correct-looking answer. That is the main finding.
 
 | | |
 |---|---|
-| Hardware | Kaggle notebook, **2× Tesla T4** (16 GB each, Turing → fp16, no bf16, no FA2) |
-| Engine | vLLM `0.26.0` |
-| Transfer | LMCache `0.5.2-gcd2c0d6a`, `LMCacheConnectorV1`, `transfer_channel: nixl` |
-| Model | `Qwen/Qwen2.5-1.5B-Instruct`, `--dtype half --enforce-eager --max-model-len 2048` |
-| Topology | prefiller `:8100` (GPU 0, sender) → decoder `:8200` (GPU 1, receiver) → proxy `:9000` |
-| Proxy | vLLM's own `disagg_proxy_server.py` (a hand-rolled one is what caused failure #2 below) |
+| Hardware | Kaggle, 2× Tesla T4 (16 GB, Turing: fp16, no bf16, no FlashAttention 2) |
+| Stack | vLLM 0.26.0, LMCache 0.5.2, `LMCacheConnectorV1` over NIXL |
+| Model | Qwen2.5-1.5B-Instruct, `--dtype half --enforce-eager --max-model-len 2048` |
+| Topology | prefiller :8100 (GPU 0) → decoder :8200 (GPU 1), vLLM's proxy on :9000 |
+| Scripts | [disagg-prefill-decode/](../disagg-prefill-decode/) |
 
-Launch order matters: **decoder first** (it binds the PD ports), then prefiller (it dials), then
-proxy. Both at `--gpu-memory-utilization 0.6`, since 0.8 leaves no room for LMCache's 1 GiB PD
-buffer.
+## What failed, in order
 
-## What worked
+1. **`SharedStorageConnector`.** The disk connector in most online examples was removed in vLLM 0.26.0: `Unsupported connector type`. The registry in `kv_connector/factory.py` lists what's left: Nixl, LMCache, Mooncake, MoRIIO, SimpleCPUOffload.
+2. **Raw `NixlConnector`, two servers.** `ZMQError: Address already in use (5600)`. Both peers bound the same handshake port, because NIXL assumes separate machines. Distinct `handshake_port` and `kv_port` per side fixed it.
+3. **A hand-rolled proxy.** Prefill with `max_tokens=1`, then forward to decode. Correct answer, `kv_transfer_params: None`, so decode ignored the handoff. vLLM ships the right proxy, and its coordination isn't obvious enough to rewrite casually.
+4. **LMCache with vLLM's own example config.** Startup logged `Unknown configuration key: enable_nixl`, and the config dump showed `enable_pd: False`. Every PD setting was ignored, with a warning at INFO level. The example, even pulled at the matching v0.26.0 tag, used LMCache's old schema.
+5. **A 5-token test prompt.** With `chunk_size: 256`, LMCache stages nothing below one chunk, so `hit tokens: 0` even on a working setup. vLLM's own benchmark uses 7,500-token inputs.
+6. **Relaunch OOM.** `kill -9` on vLLM leaves worker processes holding GPU memory: `Free memory on device cuda:0 (3.7/14.56 GiB)`. [reset_gpus.sh](../disagg-prefill-decode/reset_gpus.sh) kills every PID `nvidia-smi` reports.
 
-- Two independent vLLM engines, one per T4, `GPU KV cache size: 317,952 tokens` each.
-- LMCache PD config **accepted** after the schema migration: no `Unknown configuration key`
-  warnings, dump shows `enable_pd: True`, `pd_role`, `transfer_channel: nixl`, all three ports.
-- NIXL initialises on both sides: `Backend UCX was instantiated`, `Initialized NIXL agent`, and the
-  receiver reaches `Starting async initialization loop (nixl_channel.py:344)`.
-- A 2007-token request routes through the official proxy and reaches both engines.
+## The schema migration
 
-## What didn't
+Read from the installed `lmcache/v1/config.py`, not from docs:
 
-```
-===== PREFILLER (sender) =====
-LMCache INFO: Reqid: cmpl-89a7a256af64ca1f-0, Total tokens 2007,
-              Inference Engine computed tokens: 0, LMCache hit tokens: 0, need to load: 0
-LMCache WARNING: LMCache is unhealthy, skipping store operation
+| Old | New |
+|---|---|
+| `enable_nixl: True` | `enable_pd: True` plus `transfer_channel: "nixl"` |
+| `nixl_role` | `pd_role: "sender"` or `"receiver"` |
+| `nixl_peer_host` | `pd_peer_host` |
+| `nixl_peer_port` | `pd_peer_init_port`, `pd_peer_alloc_port`, `pd_peer_query_port` |
 
-===== DECODER (receiver) =====
-NIXL INFO  _api.py:268 Initialized NIXL agent: d7100b13-...
-LMCache INFO: Starting async initialization loop (nixl_channel.py:344)
-LMCache INFO: Reqid: cmpl-84c603df084e4c86-0, Total tokens 2007,
-              Inference Engine computed tokens: 0, LMCache hit tokens: 0, need to load: 0
-```
+`pd_role`, `pd_buffer_size` and `pd_buffer_device` are required once `enable_pd` is set. The sender has `pd_peer_host` and dials. The receiver omits it and listens. The only reliable check is the absence of `Unknown configuration key` in the log, because the config dump is normalized and looks plausible either way.
 
-Both agents init, the async channel starts, and the sender→receiver handshake never completes, so
-nothing is staged, and `hit tokens` stays 0 on both ends.
+Three settings live outside the YAML and fail just as quietly:
 
-## Findings
+- `PYTHONHASHSEED` must match on both servers. The decoder finds staged KV by hashing chunk keys, so a mismatch gives `hit tokens: 0` from a healthy engine.
+- `UCX_TLS=cuda_ipc,cuda_copy,tcp`, from vLLM's launcher script.
+- A distinct `lmcache_rpc_port` per role. These name ZMQ socket paths, and a collision hangs startup.
 
-- **The success signal is `hit tokens`, not the HTTP response.** Four distinct misconfigurations on
-  this path (removed connector, port collision, ignored config schema, sub-chunk prompt) all
-  produced fluent, plausible completions. Local recompute is the *designed* fallback, which makes
-  the output text useless as a verification signal. The win condition is the decoder logging
-  `LMCache hit tokens: ~2000, need to load: ~2000` with no `unhealthy`.
-- **`chunk_size: 256` sets a floor on what can transfer at all.** The first tests used
-  `"The capital of France is"`, which is 5 tokens, below one chunk, so LMCache stages nothing and
-  reports `hit tokens: 0` even on a fully working setup. Indistinguishable from real failure unless
-  you know the threshold. vLLM's own disagg benchmark uses `--random-input-len 7500` for exactly
-  this reason.
-- **`kv_transfer_params: None` is the tell for a broken hand-rolled proxy.** A two-stage proxy
-  (`max_tokens=1` to prefill, then forward to decode) returned a correct answer with
-  `kv_transfer_params: None`. Decode ignored the handoff entirely. vLLM ships the correct proxy;
-  the coordination it does is not obvious enough to reimplement casually.
-- **PD mode is designed for two machines.** `pd_peer_host` expects a different box. On one host,
-  sender and receiver share `localhost` and the same three ports, and that's where the async init
-  loop stalls. Related and unresolved: the receiver's log contains
-  `assert config.pd_peer_host is not None`, even though omitting that key is precisely what makes it
-  the listener. See the [notes](../notes/d2-lmcache-pd-schema-migration.md).
-- **`kill -9` on a vLLM process does not free its GPU memory.** Killed workers strand CUDA
-  allocations; the next launch OOMs at `Free memory on device cuda:0 (3.7/14.56 GiB)`. Every
-  relaunch needs a full sweep of `nvidia-smi --query-compute-apps=pid`, then a check that free
-  memory is back to ~14.9 GiB.
+## Where it stops
+
+With all of the above, both NIXL agents start (`Initialized NIXL agent`), and the receiver enters `Starting async initialization loop`. The 2,007-token request reaches both engines. The sender logs `LMCache is unhealthy, skipping store operation`, and the handshake never completes.
+
+The receiver's log also contains `assert config.pd_peer_host is not None`, even though omitting that key is what makes it the receiver. I haven't traced which call site raises it. PD mode expects `pd_peer_host` to be another machine, and one host sharing `localhost` ports is the likely seam.
 
 ## Next
 
-Two ways to finish this, in increasing order of fidelity:
-
-1. **Swap the PD transport to `local_cpu`.** KV still crosses prefill → decode, via host memory
-   instead of NIXL. More reliable on a single node and would light up `hit tokens`, proving the
-   handoff, just not "over NIXL". Cheapest way to close the loop on the mechanism.
-2. **Deploy across two nodes** (two Modal GPU functions or RunPod boxes) so `pd_peer_host` is a real
-   remote, the configuration LMCache actually tests. Everything established here carries over
-   unchanged: the migrated schema, `save_unfull_chunk`, listener-before-dialer ordering, matched
-   `PYTHONHASHSEED`, the >1-chunk prompt requirement.
-
-Full run with preserved outputs and the failed attempts:
-[`../disagg-prefill-decode/disaggregated-prefill-decode-vllm-lmcache.ipynb`](../disagg-prefill-decode/disaggregated-prefill-decode-vllm-lmcache.ipynb).
+1. Switch the PD transport to `local_cpu`. KV still crosses from prefill to decode, through host memory, which would prove the handoff on one node.
+2. Run on two machines so `pd_peer_host` is a real remote. The configs and scripts carry over unchanged.
